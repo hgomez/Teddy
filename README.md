@@ -4,6 +4,7 @@
   <p><em>The smart bear's agent</em></p>
 </div>
 
+[![Rust CI](https://github.com/hgomez/Teddy/actions/workflows/ci.yml/badge.svg)](https://github.com/hgomez/Teddy/actions/workflows/ci.yml)
 [![Plumber Score](https://score.getplumber.io/github.com/hgomez/Teddy.svg)](https://score.getplumber.io/github.com/hgomez/Teddy)
 
 ---
