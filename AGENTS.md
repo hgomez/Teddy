@@ -64,7 +64,7 @@ Then move the action SHA + version comment in `.github/workflows/plumber.yml` to
 
 - Rust edition 2024, formatting enforced by `cargo fmt`, warnings denied via clippy
 - Error handling with `thiserror` for config errors
-- Tests live in the same file as the handler (`#[cfg(test)]` + `actix_web::test`)
+- Tests live in the same file as the handler (`#[cfg(test)]` + `tower::ServiceExt::oneshot` against a router; shared router in `src/main.rs::build_router`)
 - Commit messages: conventional style (`fix:`, `feat:`, ...)
 
 ## Gotchas
@@ -75,7 +75,7 @@ Then move the action SHA + version comment in `.github/workflows/plumber.yml` to
 - **runner label** is pinned to `ubuntu-24.04` (NOT `ubuntu-latest` — the label migrated to Ubuntu 26 on 2026-10-19 and must not be used). Keep GitHub actions on node24 versions (checkout v7+, upload-artifact v7+, download-artifact v8+), pinned by SHA.
 - `README.md` is partially outdated: config keys are lowercase (`host`, `port`, `user`, `password`) with defaults `teddy`/`rocks`; default port is 3000.
 - `/admin/exec` passes `parameters` as a single argument (no shell, no multi-args) — do not change semantics without updating `docs/DECISIONS.md`.
-- RUSTSEC-2026-0258 (h2, via actix-http v3) is ignored on purpose. Re-evaluate when actix-web upgrades to h2 0.4+.
+- HTTP stack is axum 0.8 on tokio/hyper (see docs/DECISIONS.md D-011) — do not reintroduce actix crates; `.cargo/audit.toml` must stay waiver-free (RUSTSEC-2026-0258 h2 0.3 and RUSTSEC-2026-0594 cookie 0.16 were eliminated by the migration).
 
 ## Security sensitivity
 

@@ -1,5 +1,5 @@
-use actix_web::HttpResponse;
+use axum::response::IntoResponse;
 
-pub async fn handler() -> HttpResponse {
-    HttpResponse::Ok().body("pong")
+pub async fn handler() -> impl IntoResponse {
+    "pong"
 }
