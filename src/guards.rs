@@ -5,6 +5,7 @@ use axum::response::{IntoResponse, Response};
 use base64::{Engine as _, engine::general_purpose};
 use log::info;
 
+use crate::AppState;
 use crate::conf::Configuration;
 
 #[derive(Clone)]
@@ -24,12 +25,12 @@ impl Authorization {
 /// Middleware guarding `/admin/*`: the `Authorization` header must equal
 /// Base64(`user:password`) (same semantics as the former actix guard).
 pub async fn authorization_middleware(
-    State(authorization): State<Authorization>,
+    State(state): State<AppState>,
     req: Request,
     next: Next,
 ) -> Response {
     match req.headers().get(header::AUTHORIZATION) {
-        Some(token) if token == authorization.token.as_bytes() => next.run(req).await,
+        Some(token) if token == state.authorization.token.as_bytes() => next.run(req).await,
         _ => {
             info!("Invalid or missing authorization token");
             StatusCode::UNAUTHORIZED.into_response()
@@ -45,17 +46,19 @@ mod tests {
     use tower::ServiceExt;
 
     fn test_router() -> Router {
+        let state = crate::AppState {
+            authorization: crate::guards::Authorization {
+                token: "foo".to_owned(),
+            },
+            metrics: std::sync::Arc::new(crate::metrics::RequestMetrics::default()),
+        };
         Router::new()
             .route("/", get(|| async { "ok" }))
             .layer(axum::middleware::from_fn_with_state(
-                crate::guards::Authorization {
-                    token: "foo".to_owned(),
-                },
+                state.clone(),
                 crate::guards::authorization_middleware,
             ))
-            .with_state(crate::guards::Authorization {
-                token: "foo".to_owned(),
-            })
+            .with_state(state)
     }
 
     #[tokio::test]
