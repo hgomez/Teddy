@@ -4,6 +4,24 @@ Architectural and security decisions for Teddy, newest first. Each entry: date, 
 
 ---
 
+## D-011 — Migrate from actix-web to axum, drop all audit waivers
+
+**Date:** 2026-12-10
+
+**Context:** Teddy uses very little framework surface (380 lines of code, 6 trivial handlers, custom auth guard, request logging and metrics middleware). Meanwhile the actix ecosystem accounted for ~117 of the 263 locked crates and was the root cause of the two outstanding audit waivers: h2 0.3.x (RUSTSEC-2026-0258, D-003) and cookie 0.16.x (RUSTSEC-2026-0594, D-010). The tokio + hyper 1 + h2 0.4 stack was already in the tree via `metrics-exporter-prometheus`, so actix only added a duplicate, older HTTP/2 stack on top of it.
+
+**Decision:**
+- Replace actix-web 4 with **axum 0.8** (on tokio/hyper 1, features `multipart`):
+  - routing (`Router`, nested `/admin` scope),
+  - multipart upload via `axum::extract::Multipart` (multer), 100 MB limit enforced by `DefaultBodyLimit::max`, temp-file storage via `tempfile`,
+  - file download via `tokio::fs::File` + `tokio_util::io::ReaderStream` streamed into the body (replaces `actix-files::NamedFile`),
+  - auth guard converted to `middleware::from_fn_with_state` (same Base64(`user:password`) semantics; the token value is no longer logged, per the repo security rule),
+  - request logging (`log_requests`) and Prometheus metrics (`record_metrics`, `http_requests_duration_seconds` histogram) become small `middleware::from_fn` handlers; `PrometheusBuilder::install()` still serves `127.0.0.1:9000/metrics`.
+- Remove the RUSTSEC-2026-0258 and RUSTSEC-2026-0594 ignores from `.cargo/audit.toml`; D-003 and D-010 are superseded by this entry. The actix-web 5 upgrade path (D-004, issue #4199) is closed by the same token.
+- Tests use `tower::ServiceExt::oneshot` against routers built by `build_router()` (actix test utilities are gone). Coverage grew from 5 to 11 tests (missing/invalid token, missing file, missing content-type, command failure, upload without file).
+
+**Consequences:** `Cargo.lock` drops from 263 to 181 crates (~31 %); h2 0.3 and cookie 0.16 disappear entirely (only h2 0.4 remains, via hyper), `cargo audit` passes with an empty ignore list and no waiver to track. Wire behavior is preserved (same routes, same auth, same response bodies, same 100 MB upload limit) except: the metrics middleware emits `http_requests_duration_seconds` labeled by method/status (different labels from `actix-web-metrics`) and download responses now carry `Content-Disposition: attachment` + guessed `Content-Type` via `mime_guess`. Perf characteristics (actix vs axum on the same hyper/tokio foundation) are irrelevant for a local admin agent (D-004 already established this). If dependency weight must drop further, replacing `metrics-exporter-prometheus` with a hand-rolled `/metrics` endpoint is the next lever (~16 crates total).
+
 ## D-010 — Ignore RUSTSEC-2026-0594 (cookie) until actix-web upgrades
 
 **Date:** 2026-11-24

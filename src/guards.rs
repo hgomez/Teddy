@@ -1,4 +1,7 @@
-use actix_web::{guard, http, web};
+use axum::extract::{Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use base64::{Engine as _, engine::general_purpose};
 use log::info;
 
@@ -18,61 +21,84 @@ impl Authorization {
     }
 }
 
-#[derive(Clone)]
-pub struct AuthorizationGuard;
-
-impl guard::Guard for AuthorizationGuard {
-    fn check(&self, ctx: &guard::GuardContext) -> bool {
-        match ctx.app_data::<web::Data<Authorization>>() {
-            Some(app_data_authorization) => {
-                match ctx.head().headers().get(http::header::AUTHORIZATION) {
-                    Some(token) => {
-                        let request_token = token.to_str().unwrap();
-                        let result =
-                            token.to_str().unwrap_or("undefined") == app_data_authorization.token;
-                        if !result {
-                            info!("Authorization token {} is invalid", request_token);
-                        }
-                        result
-                    }
-                    None => false,
-                }
-            }
-            None => panic!("No authorization token defined server-side, panicking now!"),
+/// Middleware guarding `/admin/*`: the `Authorization` header must equal
+/// Base64(`user:password`) (same semantics as the former actix guard).
+pub async fn authorization_middleware(
+    State(authorization): State<Authorization>,
+    req: Request,
+    next: Next,
+) -> Response {
+    match req.headers().get(header::AUTHORIZATION) {
+        Some(token) if token == authorization.token.as_bytes() => next.run(req).await,
+        _ => {
+            info!("Invalid or missing authorization token");
+            StatusCode::UNAUTHORIZED.into_response()
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use actix_web::{App, HttpResponse, http, test, web};
+    use axum::Router;
+    use axum::http::{Request as HttpRequest, StatusCode};
+    use axum::routing::get;
+    use tower::ServiceExt;
 
-    #[actix_web::test]
-    async fn authorization_guard() {
-        let app = test::init_service(
-            App::new()
-                .app_data(web::Data::new(crate::guards::Authorization {
+    fn test_router() -> Router {
+        Router::new()
+            .route("/", get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn_with_state(
+                crate::guards::Authorization {
                     token: "foo".to_owned(),
-                }))
-                .route(
-                    "/",
-                    web::route()
-                        .guard(crate::guards::AuthorizationGuard)
-                        .to(HttpResponse::Ok),
-                ),
-        )
-        .await;
+                },
+                crate::guards::authorization_middleware,
+            ))
+            .with_state(crate::guards::Authorization {
+                token: "foo".to_owned(),
+            })
+    }
 
-        let req = test::TestRequest::default()
-            .insert_header((http::header::AUTHORIZATION, "foo"))
-            .to_request();
-        let resp = test::call_service(&app, req).await;
-        assert!(resp.status().is_success());
+    #[tokio::test]
+    async fn valid_token_is_accepted() {
+        let response = test_router()
+            .oneshot(
+                HttpRequest::builder()
+                    .header("Authorization", "foo")
+                    .uri("/")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+    }
 
-        let req = test::TestRequest::default()
-            .insert_header((http::header::AUTHORIZATION, "bar"))
-            .to_request();
-        let resp = test::call_service(&app, req).await;
-        assert!(resp.status().is_client_error());
+    #[tokio::test]
+    async fn invalid_token_is_rejected() {
+        let response = test_router()
+            .oneshot(
+                HttpRequest::builder()
+                    .header("Authorization", "bar")
+                    .uri("/")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn missing_token_is_rejected() {
+        let response = test_router()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 }
