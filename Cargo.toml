@@ -16,13 +16,10 @@ tokio-util = { version = "0.7", features = ["io"] }
 tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
 mime_guess = "2"
-metrics = "0.25"
 base64 = "0.23"
-bytes = "1.11.1"
 thiserror = "2.0.18"
 log = "0.4"
 memchr = "2.8.1"
-metrics-exporter-prometheus = "0.19.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.157"
 simple_logger = "5.0"

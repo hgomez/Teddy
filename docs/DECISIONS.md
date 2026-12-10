@@ -4,6 +4,20 @@ Architectural and security decisions for Teddy, newest first. Each entry: date, 
 
 ---
 
+## D-012 — Replace `metrics-exporter-prometheus` with a hand-rolled `/metrics` endpoint
+
+**Date:** 2026-12-10
+
+**Context:** After the axum migration (D-011), `metrics-exporter-prometheus` was the last heavyweight dependency: it pulled its own hyper server, rustls/hyper-rustls, aws-lc-rs and the `metrics` facade — most of it unused, since Teddy only ever exports two per-request metrics. The lever identified in D-011 was the last big dependency reduction.
+
+**Decision:**
+- Delete the `metrics` + `metrics-exporter-prometheus` dependencies. Request metrics are recorded in a small `src/metrics.rs` module (`RequestMetrics`: `Mutex<HashMap<(method, status), (count, total_secs)>>`) and rendered by hand in the Prometheus text exposition format.
+- The metrics endpoint moves from the exporter's standalone hyper server to a second axum server bound to `127.0.0.1:9000` (`GET /metrics`), same port and path as before.
+- Metric shape change: `http_requests_duration_seconds` was a histogram (with buckets); it is now exported as `http_requests_duration_seconds_sum` (+ implicit count via `http_requests_total`, same labels `method`/`status`). No buckets — dashboards relying on quantiles/buckets must use `rate(sum)/rate(total)` instead.
+- `bytes` direct dependency removed (no longer referenced in `src/`).
+
+**Consequences:** `Cargo.lock` drops from 181 to **86 crates** (263 before the framework migration); h2 and the whole rustls/aws-lc-rs stack disappear entirely — the HTTP surface is now exactly axum + hyper(http1) + tokio. `cargo audit` has no advisories, ignored or not. The metrics rendering is ours to maintain (~90 lines, unit-tested), and the Prometheus wire format is versioned only by what dashboards consume. If histogram buckets are ever needed, `metrics-exporter-prometheus` (or a manual bucket scheme) can be reintroduced deliberately.
+
 ## D-011 — Migrate from actix-web to axum, drop all audit waivers
 
 **Date:** 2026-12-10
