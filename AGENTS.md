@@ -40,6 +40,14 @@ mise run update-plumber   # scripts/update-plumber.sh: bumps the mise.toml pin t
 
 Then move the action SHA + version comment in `.github/workflows/plumber.yml` to the same release, validate with the new version (`plumber config validate` + `plumber analyze`), and fix any new findings. Release notes: https://github.com/getplumber/plumber/releases
 
+## Dependency hygiene (local only — cargo-crush)
+
+`cargo` never deletes anything from `target/`: every dependency bump, feature flag or toolchain update leaves stale build artifacts behind forever. `cargo-crush` (https://docs.rs/crate/cargo-crush) wraps cargo, learns which build units the build actually used and removes the older copies. Developer machine only — **not part of CI**, the validation gate is unchanged.
+
+- Run `cargo crush analyze` (read-only) after changing dependencies (`cargo add`/`remove`/`update`), after a toolchain update, or when `target/` feels bloated. It reports stale artifacts, duplicated dependency versions (`cargo tree -d` to see who pulls each), and costly profile settings.
+- Run `cargo crush gc` (or `--dry-run gc` first) to reclaim the stale artifacts without building; `cargo crush <cmd>` (e.g. `cargo crush test`) cleans as it builds.
+- Only dependency changes in `Cargo.toml`/`Cargo.lock` are committed — the `target/` cleanup itself is never a commit.
+
 ## Structure
 
 - `src/main.rs` — bootstrap, route table (`/admin/*` guarded)
