@@ -1,2 +1,3 @@
 # Configuration des propriétaires de code pour le projet Teddy
-* @hgomez @stephanetrebel
+# removed @stephanetrebel to avoid bother him in reviewing and not forcing PR review mode
+* @hgomez 
