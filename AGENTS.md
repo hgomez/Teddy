@@ -67,6 +67,7 @@ Then move the action SHA + version comment in `.github/workflows/plumber.yml` to
 - Error handling with `thiserror` for config errors
 - Tests live in the same file as the handler (`#[cfg(test)]` + `tower::ServiceExt::oneshot` against a router; shared router in `src/main.rs::build_router`)
 - Commit messages: conventional style (`fix:`, `feat:`, ...)
+- Branch hygiene: once a PR is merged, delete the feature branch locally and remotely — no stale branches left behind (`git branch -d <branch>`, `git push origin --delete <branch>`)
 
 ## Gotchas
 
