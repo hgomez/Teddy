@@ -5,6 +5,8 @@ updates:
     schedule:
       interval: "weekly"     # Weekly is enough to avoid PR spam
     open-pull-requests-limit: 5 # Avoids 50 open PRs at once
+    commit-message:
+      prefix: "chore(deps)" # Conventional-commit style (repo convention)
     groups:
       rust-dependencies:     # Bundles small updates into a single PR
         patterns:
@@ -12,3 +14,22 @@ updates:
     labels:
       - "dependencies"
       - "rust"
+
+  - package-ecosystem: "github-actions" # Keeps SHA-pinned workflow actions fresh
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    ignore:
+      # Bumped manually only (D-006): the mise.toml pin and the workflow SHA
+      # must move together via `mise run update-plumber`.
+      - dependency-name: "getplumber/plumber"
+    groups:
+      github-actions: # Bundles action updates into a single PR
+        patterns:
+          - "*"
+    labels:
+      - "dependencies"
+      - "ci"

@@ -158,11 +158,11 @@ Architectural and security decisions for Teddy, newest first. Each entry: date, 
 
 ## D-002 — Weekly grouped Dependabot updates
 
-**Date:** 2026-03-18
+**Date:** 2026-03-18 (updated 2026-12-17)
 
 **Context:** Frequent individual dependency PRs create review noise and CI churn.
 
-**Decision:** Dependabot runs weekly on cargo, grouping all updates in one PR (`rust-dependencies` group), max 5 open PRs, labels `dependencies` + `rust`.
+**Decision:** Dependabot runs weekly on cargo and github-actions, grouping all updates in one PR per ecosystem (`rust-dependencies` / `github-actions` groups), max 5 open PRs, commit prefix `chore(deps)`, labels `dependencies` + `rust` (cargo) and `dependencies` + `ci` (actions). `getplumber/plumber` is ignored: its pin moves manually only (D-006), and the mise.toml pin and workflow SHA must stay in sync.
 
 **Consequences:** Single reviewable dependency PR per week; minor delay in receiving security patches (max 7 days).
 
