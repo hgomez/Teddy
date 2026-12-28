@@ -4,6 +4,27 @@ Architectural and security decisions for Teddy, newest first. Each entry: date, 
 
 ---
 
+## D-015 — Bearer tokens, token-only mode, and rate limiting on `/admin/*` auth
+
+**Date:** 2026-12-28
+
+**Context:** Follow-up to D-013/D-014. D-001 deferred several hardening items: bearer tokens with rotation/revocation, rate limiting on auth failures, and TLS guidance. This entry takes the first three; the path allowlist on `/admin/download` remains deferred.
+
+**Decision:**
+- **Bearer tokens (additive, not breaking).** The `Authorization` header now accepts `Bearer <token>` (scheme case-insensitive, RFC 7235) in addition to the legacy bare `Base64(user:password)` form. The legacy form will be removed in the next major release; existing clients keep working.
+- **Token source priority:** `TEDDY_TOKEN` (env) > `token` key in `config.json` → explicit operator-managed token (rotation/revocation = config change + restart, independent of the password). Otherwise the derived token `Base64(user:password)` (current behaviour).
+- **Token-only mode:** when an explicit token is set, `user`/`password` become **optional** and the derived token is **not** accepted — a single auth material, avoiding the "forgot to remove the password from the config" trap. An explicit token must be at least 16 characters.
+- **The `Bearer ` prefix is optional everywhere:** the token value is compared directly, so a bare explicit token is accepted too (consistent with the legacy bare form).
+- **Rate limiting (global, not per-IP).** After 10 auth failures in 5 minutes, `/admin/*` returns `429` + `Retry-After` for 5 minutes regardless of token; a success resets the counter. Deliberately global: behind a reverse proxy (D-001) the socket address is the proxy's, so a per-IP limiter would lock out every legitimate client. Threat model = credential brute-forcing on a trusted-network agent, not DoS resistance. Hand-rolled (`Mutex` + `Instant`, no new dependency — spirit of D-012). Thresholds are hard-coded (10 / 5 min / 5 min); the constructor takes thresholds so tests can use short windows.
+- **Metrics:** an `auth_failures_total` counter is added to the hand-rolled metrics module (D-012); it counts real 401 auth failures, not 429 lockout responses.
+- **TLS guidance (docs only):** no in-process TLS (D-001); the README states the `Authorization` token travels in clear text, so a TLS-terminating reverse proxy is required in production. The metrics port stays `127.0.0.1`-only.
+- Packaging unchanged: the postinst still generates a password; the token remains an operator choice (no automatic generation of two secrets).
+- Tests: `Configuration::credentials_with(env_user, env_password, env_token)` returns a `Credentials` enum (`Token` / `Basic`); guards tests cover Bearer / legacy / token-only / rate-limit; `AuthLimiter` thresholds are injectable.
+
+**Consequences:** Operators can rotate/revoke the auth material via a token independent of the password; brute-forcing `/admin/*` is throttled; existing Base64 clients keep working until the next major. `auth_failures_total` gives monitoring. Still deferred: path allowlist on `/admin/download`, multi-argument exec, and removal of the legacy auth form (next major).
+
+---
+
 ## D-014 — Credential hardening: environment overrides, install-time password generation, permission check
 
 **Date:** 2026-12-28

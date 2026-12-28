@@ -53,7 +53,7 @@ Then move the action SHA + version comment in `.github/workflows/plumber.yml` to
 - `src/main.rs` — bootstrap, route table (`/admin/*` guarded), request-logging/metrics middleware, metrics server on `:9000`
 - `src/metrics.rs` — hand-rolled Prometheus metrics (`RequestMetrics`, text exposition format, see docs/DECISIONS.md D-012)
 - `src/conf.rs` — configuration from `config.json` (optional, defaults in code)
-- `src/guards.rs` — auth guard: `Authorization` header must equal Base64(`user:password`)
+- `src/guards.rs` — auth guard: `Bearer <token>` or legacy Base64(`user:password`), constant-time, rate limited (D-015)
 - `src/handlers/` — one module per endpoint (`welcome`, `ping`, `download`, `upload`, `execute`)
 - `deploy/` — systemd unit (`teddy.service`) and example `config.json`
 - `packaging/` — native packages: `deb/` (debian/ tree), `rpm/` (spec file)

@@ -16,6 +16,7 @@ use std::time::Instant;
 #[derive(Clone)]
 pub struct AppState {
     pub authorization: guards::Authorization,
+    pub auth_limiter: Arc<guards::AuthLimiter>,
     pub metrics: Arc<metrics::RequestMetrics>,
 }
 
@@ -83,9 +84,10 @@ async fn main() -> std::io::Result<()> {
     simple_logger::init_with_level(log::Level::Info).unwrap();
 
     info!("Starting Teddy");
-    // Fail-closed (D-013/D-014): a missing, broken or insecure config.json is
-    // fatal, and the credentials (file or TEDDY_USER/TEDDY_PASSWORD) must be
-    // present and strong.
+    // Fail-closed (D-013/D-014/D-015): a missing, broken or insecure
+    // config.json is fatal, and the auth material (explicit token via
+    // TEDDY_TOKEN/`token`, or credentials via TEDDY_USER/TEDDY_PASSWORD) must
+    // be present and strong.
     let configuration = match conf::load_config() {
         Ok(configuration) => configuration,
         Err(error) => {
@@ -105,6 +107,7 @@ async fn main() -> std::io::Result<()> {
 
     let state = AppState {
         authorization: guards::Authorization::new(&credentials),
+        auth_limiter: Arc::new(guards::AuthLimiter::new()),
         metrics: Arc::new(metrics::RequestMetrics::default()),
     };
 
