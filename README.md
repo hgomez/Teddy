@@ -19,7 +19,7 @@ It is deployable on Linux, macOS and Windows.
 - **File download** — stream any file from the machine
 - **File upload** — push files via multipart form (up to 100 MB)
 - **Prometheus metrics** — exposed on a dedicated port (`:9000/metrics`)
-- **Self-contained** — a single binary, low memory footprint, configuration optional
+- **Self-contained** — a single binary, low memory footprint
 
 ## API
 
@@ -33,10 +33,10 @@ It is deployable on Linux, macOS and Windows.
 
 ### Authentication
 
-All `/admin/*` endpoints are guarded: requests must carry an `Authorization` header equal to `Base64(user:password)`.
+All `/admin/*` endpoints are guarded: requests must carry an `Authorization` header equal to `Base64(user:password)`, with credentials set in `config.json` (there are **no default credentials**; see below).
 
 ```sh
-curl -H "Authorization: $(printf 'teddy:rocks' | base64)" \
+curl -H "Authorization: $(printf '<user>:<password>' | base64)" \
      -X POST http://localhost:3000/admin/exec \
      -H "Content-Type: application/json" \
      -d '{"command": "uname", "parameters": "-a"}'
@@ -44,23 +44,33 @@ curl -H "Authorization: $(printf 'teddy:rocks' | base64)" \
 
 ## Configuration
 
-Configuration is optional. If no `config.json` is found next to the binary (or if it fails to parse), defaults are used.
+Configuration is **mandatory**: Teddy refuses to start if `config.json` is
+missing, unparsable, or carries weak credentials (fail-closed, see
+`docs/DECISIONS.md` D-013). There are no built-in credentials.
 
 ```json
 {
   "host": "0.0.0.0",
   "port": 3000,
   "user": "teddy",
-  "password": "rocks"
+  "password": "<strong-secret-password>"
 }
 ```
 
-| Key        | Default    | Description                          |
-|------------|------------|--------------------------------------|
-| `host`     | `0.0.0.0`  | Address the API binds to             |
-| `port`     | `3000`     | Port of the REST API                 |
-| `user`     | `teddy`    | Username for `/admin/*` endpoints    |
-| `password` | `rocks`    | Password for `/admin/*` endpoints    |
+| Key        | Default   | Description                                        |
+|------------|-----------|----------------------------------------------------|
+| `host`     | `0.0.0.0` | Address the API binds to                           |
+| `port`     | `3000`    | Port of the REST API                               |
+| `user`     | —         | Username for `/admin/*` endpoints (required)       |
+| `password` | —         | Password for `/admin/*` endpoints (required)       |
+
+Password rules enforced at startup: at least 12 characters, not equal to the
+user, and not one of the known public values (`rocks`, `teddy`, `password`,
+`admin`, `secret`, `changeme`, …). Generate one with e.g.:
+
+```sh
+openssl rand -base64 24
+```
 
 Prometheus metrics are always exposed on **`:9000/metrics`**, regardless of the API port.
 
@@ -91,7 +101,7 @@ cargo test
 ```
 src/
 ├── main.rs        # bootstrap and route table (/admin/* guarded)
-├── conf.rs        # configuration loading (config.json, defaults in code)
+├── conf.rs        # configuration loading (config.json, mandatory, validated)
 ├── guards.rs      # auth guard: Authorization = Base64(user:password)
 └── handlers/      # one module per endpoint
     ├── welcome.rs
@@ -124,7 +134,7 @@ cargo audit
 
 ## Security notice
 
-Teddy is a **remote-execution agent by design**: `/admin/exec` and `/admin/download` allow arbitrary commands and file reads. Never expose it on an untrusted network, always protect it with strong credentials, and never log or leak the `Authorization` token.
+Teddy is a **remote-execution agent by design**: `/admin/exec` and `/admin/download` allow arbitrary commands and file reads. Never expose it on an untrusted network, always protect it with strong credentials, and never log or leak the `Authorization` token. Teddy fails closed: it refuses to start without a valid `config.json` (no default credentials, see D-013), and the token comparison is constant-time.
 
 ## License
 

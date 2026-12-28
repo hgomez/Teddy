@@ -83,7 +83,14 @@ async fn main() -> std::io::Result<()> {
     simple_logger::init_with_level(log::Level::Info).unwrap();
 
     info!("Starting Teddy");
-    let configuration = conf::load_config();
+    // Fail-closed (D-013): a missing or invalid config.json is fatal.
+    let configuration = match conf::load_config() {
+        Ok(configuration) => configuration,
+        Err(error) => {
+            log::error!("Fatal: {}", error);
+            std::process::exit(1);
+        }
+    };
     let address = conf::get_address(&configuration);
     info!("Listening on {}", address);
 

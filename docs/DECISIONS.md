@@ -4,6 +4,23 @@ Architectural and security decisions for Teddy, newest first. Each entry: date, 
 
 ---
 
+## D-013 — Fail-closed configuration: no built-in credentials, startup validation, constant-time token comparison
+
+**Date:** 2026-12-28
+
+**Context:** An analysis report flagged the default credentials shipped with Teddy (`teddy`/`rocks`, hardcoded in `src/conf.rs` and shipped in `deploy/config.json`). Because `load_config()` warned and fell back to the defaults when `config.json` was missing or unparsable, a deployment could end up running a remote-execution agent (D-001) with publicly known credentials. D-001 had explicitly deferred hardening — including the constant-time token comparison — pending a decision; this entry takes that decision.
+
+**Decision:**
+- `load_config()` is **fail-closed**: a missing or broken `config.json` is fatal (the daemon exits non-zero with a clear error); the warn-and-fallback behaviour and the hardcoded `teddy`/`rocks` defaults are removed. `host`/`port` keep their defaults (`0.0.0.0:3000`); `user`/`password` are required keys.
+- Startup validation (`Configuration::validate`): non-empty user; password of at least 12 characters; password not equal to the user; password not in a list of known public values (`rocks`, `teddy`, `teddyrocks`, `password`, `admin`, `secret`, `changeme`, `change_me` — case-insensitive).
+- `deploy/config.json` ships the placeholder `CHANGE_ME`, which the validation rejects: a packaged agent cannot start until real credentials are set (the systemd unit was already installed but never enabled, D-008/D-010).
+- The `/admin/*` token comparison is now **constant-time** (hand-rolled XOR-accumulate in `src/guards.rs`, no new dependency — in the spirit of the hand-rolled metrics, D-012). A length mismatch still short-circuits, but the token length is public information (derived from `user:password`).
+- README, `AGENTS.md`, and the packaging metadata (`packaging/deb/debian/control`, `packaging/rpm/teddy.spec`, both packaging READMEs) updated: configuration is mandatory, no default credentials.
+
+**Consequences:** An unconfigured or misconfigured deployment fails loudly instead of exposing a known token; operators must generate a strong password (e.g. `openssl rand -base64 24`) before starting Teddy. The constant-time comparison hardening deferred in D-001 is now implemented; the remaining D-001 limitations (credentials in a plain file, non-standard auth header without `Basic ` prefix, single-argument exec, no path allowlist on `/admin/download`) are unchanged. Further hardening remains open and would need its own entry: environment-variable overrides (`TEDDY_USER`/`TEDDY_PASSWORD`), credential generation in the package postinst, bearer tokens with rotation, rate limiting on auth failures, TLS guidance.
+
+---
+
 ## D-012 — Replace `metrics-exporter-prometheus` with a hand-rolled `/metrics` endpoint
 
 **Date:** 2026-12-10

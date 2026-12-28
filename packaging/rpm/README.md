@@ -35,9 +35,10 @@ The `.rpm` lands in `~/rpmbuild/RPMS/<arch>/` and contains:
   clean shutdown on removal
 
 The unit is not enabled automatically: the shipped `config.json` carries the
-built-in default credentials (`teddy`/`rocks`) and Teddy is a
-remote-execution agent. Set strong credentials in `/etc/teddy/config.json`,
-then `systemctl enable --now teddy`.
+`CHANGE_ME` placeholder password (Teddy refuses to start with it — there are
+no built-in credentials, see `docs/DECISIONS.md` D-013) and Teddy is a
+remote-execution agent. Set strong credentials in `/etc/teddy/config.json`
+(e.g. `openssl rand -base64 24`), then `systemctl enable --now teddy`.
 
 ## Version
 

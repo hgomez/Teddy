@@ -40,9 +40,10 @@ The result (`../teddy_<version>_<arch>.deb`) contains:
 ## systemd
 
 `debian/rules` passes `--no-enable --no-start`: the unit is installed but not
-enabled, because the shipped `config.json` carries the built-in default
-credentials (`teddy`/`rocks`) and Teddy is a remote-execution agent. After
-setting strong credentials:
+enabled, because the shipped `config.json` carries the `CHANGE_ME` placeholder
+password (Teddy refuses to start with it — there are no built-in credentials,
+see `docs/DECISIONS.md` D-013) and Teddy is a remote-execution agent. After
+setting strong credentials (e.g. `openssl rand -base64 24`):
 
 ```sh
 systemctl enable --now teddy
