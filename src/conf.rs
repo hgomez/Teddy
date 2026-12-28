@@ -7,6 +7,9 @@ use thiserror::Error;
 /// Minimum length of the API password, enforced at startup (D-013).
 const MIN_PASSWORD_LENGTH: usize = 12;
 
+/// Minimum length of an explicit bearer token, enforced at startup (D-015).
+const MIN_TOKEN_LENGTH: usize = 16;
+
 /// Passwords that must never be used: they are published in this repository,
 /// its documentation and its packages (D-013). Comparison is case-insensitive.
 const FORBIDDEN_PASSWORDS: &[&str] = &[
@@ -20,12 +23,15 @@ const FORBIDDEN_PASSWORDS: &[&str] = &[
     "change_me",
 ];
 
-/// Environment variables that override the credentials found in `config.json`
-/// (D-014). They let a deployment keep secrets out of the conffile, e.g. via a
-/// systemd `EnvironmentFile=` (mode 0600) or a secret manager. The config file
-/// stays mandatory (D-013); these variables only supply the credentials.
+/// Environment variables that override the values found in `config.json`
+/// (D-014/D-015). They let a deployment keep secrets out of the conffile, e.g.
+/// via a systemd `EnvironmentFile=` (mode 0600) or a secret manager. The config
+/// file stays mandatory (D-013); these variables only supply the auth material.
 const ENV_USER: &str = "TEDDY_USER";
 const ENV_PASSWORD: &str = "TEDDY_PASSWORD";
+/// Explicit bearer token (D-015): takes precedence over everything and puts
+/// the daemon in token-only mode (credentials become optional).
+const ENV_TOKEN: &str = "TEDDY_TOKEN";
 
 #[derive(Debug, Error)]
 pub enum ConfigurationError {
@@ -57,14 +63,22 @@ pub struct Configuration {
     pub user: Option<String>,
     /// Optional in the file: may be supplied by `TEDDY_PASSWORD` instead (D-014).
     pub password: Option<String>,
+    /// Optional explicit bearer token (D-015); may be supplied by `TEDDY_TOKEN`
+    /// instead. When set, it is the only accepted credential and `user`/
+    /// `password` become optional (token-only mode).
+    pub token: Option<String>,
 }
 
-/// The effective credentials after applying environment overrides and
-/// validation. Both fields are guaranteed non-empty and strong.
+/// The effective auth material after applying environment overrides and
+/// validation (D-015). Exactly one mode is active:
+/// - [`Credentials::Token`]: an explicit bearer token; it is the only accepted
+///   credential and `user`/`password` are irrelevant.
+/// - [`Credentials::Basic`]: a username/password pair; the bearer token is
+///   derived as Base64(`user:password`) and accepted bare or as `Bearer`.
 #[derive(Clone)]
-pub struct Credentials {
-    pub user: String,
-    pub password: String,
+pub enum Credentials {
+    Token(String),
+    Basic { user: String, password: String },
 }
 
 impl Configuration {
@@ -76,23 +90,42 @@ impl Configuration {
         3000
     }
 
-    /// Resolve the effective credentials: `TEDDY_USER`/`TEDDY_PASSWORD` take
-    /// precedence over the file, then the merged result is validated
-    /// (D-013 fail-closed + D-014 overrides).
+    /// Resolve the effective auth material: `TEDDY_TOKEN`/`token` take
+    /// precedence over everything, then `TEDDY_USER`/`TEDDY_PASSWORD` over the
+    /// file, then the merged result is validated (D-013 fail-closed +
+    /// D-014 overrides + D-015 token-only mode).
     pub fn credentials(&self) -> Result<Credentials, ConfigurationError> {
         self.credentials_with(
             std::env::var(ENV_USER).ok(),
             std::env::var(ENV_PASSWORD).ok(),
+            std::env::var(ENV_TOKEN).ok(),
         )
     }
 
     /// Same as [`credentials`], but with explicit environment values so it can
-    /// be unit-tested without touching the process environment.
+    /// be unit-tested without touching the process environment. An explicit
+    /// token (environment or file) wins over credentials and puts the daemon
+    /// in token-only mode (D-015).
     pub fn credentials_with(
         &self,
         env_user: Option<String>,
         env_password: Option<String>,
+        env_token: Option<String>,
     ) -> Result<Credentials, ConfigurationError> {
+        // An explicit token wins over everything: token-only mode (D-015).
+        let token = env_token.or_else(|| self.token.clone());
+        if let Some(token) = token {
+            if token.len() < MIN_TOKEN_LENGTH {
+                return Err(ConfigurationError::InvalidCredentials {
+                    reason: format!(
+                        "token must be at least {} characters (set it in config.json or via {ENV_TOKEN})",
+                        MIN_TOKEN_LENGTH
+                    ),
+                });
+            }
+            return Ok(Credentials::Token(token));
+        }
+
         let user = env_user.or_else(|| self.user.clone()).unwrap_or_default();
         let password = env_password
             .or_else(|| self.password.clone())
@@ -121,7 +154,7 @@ impl Configuration {
                 reason: "password must not equal the user".to_owned(),
             });
         }
-        Ok(Credentials { user, password })
+        Ok(Credentials::Basic { user, password })
     }
 }
 
@@ -196,6 +229,7 @@ mod tests {
             port: 3000,
             user: user.map(String::from),
             password: password.map(String::from),
+            token: None,
         }
     }
 
@@ -228,16 +262,21 @@ mod tests {
     #[test]
     fn credentials_from_file_are_accepted() {
         let configuration = config(Some("teddy"), Some("correct-horse-battery"));
-        let credentials = configuration.credentials_with(None, None).unwrap();
-        assert_eq!(credentials.user, "teddy");
-        assert_eq!(credentials.password, "correct-horse-battery");
+        let credentials = configuration.credentials_with(None, None, None).unwrap();
+        match credentials {
+            Credentials::Basic { user, password } => {
+                assert_eq!(user, "teddy");
+                assert_eq!(password, "correct-horse-battery");
+            }
+            Credentials::Token(_) => panic!("expected Basic credentials"),
+        }
     }
 
     #[test]
     fn missing_credentials_are_rejected() {
         let configuration = config(None, None);
         assert!(matches!(
-            configuration.credentials_with(None, None),
+            configuration.credentials_with(None, None, None),
             Err(ConfigurationError::InvalidCredentials { .. })
         ));
     }
@@ -246,7 +285,7 @@ mod tests {
     fn public_default_password_is_rejected() {
         let configuration = config(Some("teddy"), Some("rocks"));
         assert!(matches!(
-            configuration.credentials_with(None, None),
+            configuration.credentials_with(None, None, None),
             Err(ConfigurationError::InvalidCredentials { .. })
         ));
     }
@@ -255,7 +294,7 @@ mod tests {
     fn placeholder_password_is_rejected() {
         let configuration = config(Some("teddy"), Some("CHANGE_ME"));
         assert!(matches!(
-            configuration.credentials_with(None, None),
+            configuration.credentials_with(None, None, None),
             Err(ConfigurationError::InvalidCredentials { .. })
         ));
     }
@@ -264,7 +303,7 @@ mod tests {
     fn short_password_is_rejected() {
         let configuration = config(Some("teddy"), Some("short1"));
         assert!(matches!(
-            configuration.credentials_with(None, None),
+            configuration.credentials_with(None, None, None),
             Err(ConfigurationError::InvalidCredentials { .. })
         ));
     }
@@ -273,12 +312,12 @@ mod tests {
     fn password_equal_to_user_is_rejected() {
         let matching = config(Some("bear1234567"), Some("bear1234567"));
         assert!(matches!(
-            matching.credentials_with(None, None),
+            matching.credentials_with(None, None, None),
             Err(ConfigurationError::InvalidCredentials { .. })
         ));
         // a 12-char password that is not forbidden and differs from the user is accepted
         let ok = config(Some("teddy"), Some("teddyteddy12"));
-        assert!(ok.credentials_with(None, None).is_ok());
+        assert!(ok.credentials_with(None, None, None).is_ok());
     }
 
     #[test]
@@ -288,10 +327,16 @@ mod tests {
             .credentials_with(
                 Some(String::from("envuser")),
                 Some(String::from("envpass12345678")),
+                None,
             )
             .unwrap();
-        assert_eq!(credentials.user, "envuser");
-        assert_eq!(credentials.password, "envpass12345678");
+        match credentials {
+            Credentials::Basic { user, password } => {
+                assert_eq!(user, "envuser");
+                assert_eq!(password, "envpass12345678");
+            }
+            Credentials::Token(_) => panic!("expected Basic credentials"),
+        }
     }
 
     #[test]
@@ -299,10 +344,15 @@ mod tests {
         // only the password comes from the environment, the user stays in the file
         let configuration = config(Some("fileuser"), Some("weakpass"));
         let credentials = configuration
-            .credentials_with(None, Some(String::from("envpass12345678")))
+            .credentials_with(None, Some(String::from("envpass12345678")), None)
             .unwrap();
-        assert_eq!(credentials.user, "fileuser");
-        assert_eq!(credentials.password, "envpass12345678");
+        match credentials {
+            Credentials::Basic { user, password } => {
+                assert_eq!(user, "fileuser");
+                assert_eq!(password, "envpass12345678");
+            }
+            Credentials::Token(_) => panic!("expected Basic credentials"),
+        }
     }
 
     #[test]
@@ -310,7 +360,57 @@ mod tests {
         // validation applies to the merged result, not just the file
         let configuration = config(Some("teddy"), Some("goodpass12345"));
         assert!(matches!(
-            configuration.credentials_with(None, Some(String::from("rocks"))),
+            configuration.credentials_with(None, Some(String::from("rocks")), None),
+            Err(ConfigurationError::InvalidCredentials { .. })
+        ));
+    }
+
+    #[test]
+    fn explicit_token_from_env_is_accepted() {
+        let configuration = config(Some("teddy"), Some("correct-horse-battery"));
+        let credentials = configuration
+            .credentials_with(None, None, Some(String::from("a-strong-explicit-token")))
+            .unwrap();
+        assert!(matches!(
+            credentials,
+            Credentials::Token(token) if token == "a-strong-explicit-token"
+        ));
+    }
+
+    #[test]
+    fn explicit_token_from_file_is_accepted() {
+        let mut configuration = config(None, None);
+        configuration.token = Some(String::from("a-strong-explicit-token"));
+        let credentials = configuration.credentials_with(None, None, None).unwrap();
+        assert!(matches!(
+            credentials,
+            Credentials::Token(token) if token == "a-strong-explicit-token"
+        ));
+    }
+
+    #[test]
+    fn token_mode_makes_credentials_optional() {
+        // no user/password at all, only a token (D-015)
+        let mut configuration = config(None, None);
+        configuration.token = Some(String::from("a-strong-explicit-token"));
+        assert!(configuration.credentials_with(None, None, None).is_ok());
+    }
+
+    #[test]
+    fn short_token_is_rejected() {
+        let mut configuration = config(None, None);
+        configuration.token = Some(String::from("short"));
+        assert!(matches!(
+            configuration.credentials_with(None, None, None),
+            Err(ConfigurationError::InvalidCredentials { .. })
+        ));
+    }
+
+    #[test]
+    fn empty_token_is_rejected() {
+        let configuration = config(None, None);
+        assert!(matches!(
+            configuration.credentials_with(None, None, Some(String::from(""))),
             Err(ConfigurationError::InvalidCredentials { .. })
         ));
     }
@@ -343,6 +443,7 @@ mod tests {
             port: 8080,
             user: None,
             password: None,
+            token: None,
         };
         assert_eq!(get_address(&configuration), "127.0.0.1:8080");
     }

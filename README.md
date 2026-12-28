@@ -33,10 +33,24 @@ It is deployable on Linux, macOS and Windows.
 
 ### Authentication
 
-All `/admin/*` endpoints are guarded: requests must carry an `Authorization` header equal to `Base64(user:password)`, with credentials set in `config.json` (there are **no default credentials**; see below).
+All `/admin/*` endpoints are guarded. Two `Authorization` header formats are
+accepted (D-015):
+
+- **`Bearer <token>`** (recommended) — the token is either the explicit value
+  set via `TEDDY_TOKEN` / the `token` key, or, when no explicit token is set,
+  the derived `Base64(user:password)`.
+- **`<Base64(user:password)>`** (legacy, no prefix) — still accepted for
+  backward compatibility; scheduled for removal in the next major release.
+
+When an explicit token is set (`TEDDY_TOKEN` or `token`), it is the **only**
+accepted credential and `user`/`password` become optional (token-only mode).
+
+Failed attempts are rate limited: 10 failures in 5 minutes lock the endpoint
+for 5 minutes (`429` + `Retry-After`).
 
 ```sh
-curl -H "Authorization: $(printf '<user>:<password>' | base64)" \
+# Bearer token (recommended)
+curl -H "Authorization: Bearer $TEDDY_TOKEN" \
      -X POST http://localhost:3000/admin/exec \
      -H "Content-Type: application/json" \
      -d '{"command": "uname", "parameters": "-a"}'
@@ -62,23 +76,27 @@ credentials.
 |------------|-----------|----------------------------------------------------|
 | `host`     | `0.0.0.0` | Address the API binds to                           |
 | `port`     | `3000`    | Port of the REST API                               |
-| `user`     | —         | Username for `/admin/*` endpoints (required)       |
-| `password` | —         | Password for `/admin/*` endpoints (required)       |
+| `user`     | —         | Username for `/admin/*` endpoints (required unless `token` is set) |
+| `password` | —         | Password for `/admin/*` endpoints (required unless `token` is set) |
+| `token`    | —         | Explicit bearer token (optional; `TEDDY_TOKEN` overrides). When set, `user`/`password` are optional (D-015) |
 
-Credentials may also come from the environment, which takes precedence over
-the file (D-014) — useful with a systemd `EnvironmentFile=` (mode 0600) or a
-secret manager, so the conffile never holds the password:
+Auth material may also come from the environment, which takes precedence over
+the file (D-014/D-015) — useful with a systemd `EnvironmentFile=` (mode 0600)
+or a secret manager, so the conffile never holds the secret:
 
 ```sh
 export TEDDY_USER=teddy
 export TEDDY_PASSWORD='<strong-secret-password>'
+# …or token-only mode (D-015):
+export TEDDY_TOKEN='<strong-explicit-token>'
 ```
 
-Password rules enforced at startup (file or environment): at least 12
-characters, not equal to the user, and not one of the known public values
-(`rocks`, `teddy`, `password`, `admin`, `secret`, `changeme`, …). The
-`config.json` file must not be accessible to other users (e.g. `chmod 640
-root:teddy`, as the packages do). Generate a password with e.g.:
+Rules enforced at startup (file or environment): the password must be at least
+12 characters, not equal to the user, and not one of the known public values
+(`rocks`, `teddy`, `password`, `admin`, `secret`, `changeme`, …); an explicit
+token must be at least 16 characters. The `config.json` file must not be
+accessible to other users (e.g. `chmod 640 root:teddy`, as the packages do).
+Generate a password or token with e.g.:
 
 ```sh
 openssl rand -base64 24
@@ -114,7 +132,7 @@ cargo test
 src/
 ├── main.rs        # bootstrap and route table (/admin/* guarded)
 ├── conf.rs        # configuration loading (config.json, mandatory, validated)
-├── guards.rs      # auth guard: Authorization = Base64(user:password)
+├── guards.rs      # auth guard: Bearer <token> or legacy Base64(user:password), constant-time, rate limited (D-015)
 └── handlers/      # one module per endpoint
     ├── welcome.rs
     ├── ping.rs
@@ -147,6 +165,8 @@ cargo audit
 ## Security notice
 
 Teddy is a **remote-execution agent by design**: `/admin/exec` and `/admin/download` allow arbitrary commands and file reads. Never expose it on an untrusted network, always protect it with strong credentials, and never log or leak the `Authorization` token. Teddy fails closed: it refuses to start without a valid `config.json` (no default credentials, see D-013), and the token comparison is constant-time.
+
+Teddy does **no TLS in-process**: the `Authorization` token travels in clear text, so always put Teddy behind a TLS-terminating reverse proxy in production. Failed `/admin/*` authorizations are rate limited (10 in 5 min → 5 min lockout, D-015), and the metrics port is bound to `127.0.0.1` only.
 
 ## License
 

@@ -8,6 +8,8 @@ use std::sync::Mutex;
 #[derive(Default)]
 pub struct RequestMetrics {
     entries: Mutex<HashMap<(String, String), Entry>>,
+    /// Cumulative failed `/admin/*` authorization attempts (D-015).
+    auth_failures: Mutex<u64>,
 }
 
 #[derive(Default)]
@@ -24,6 +26,11 @@ impl RequestMetrics {
             .or_default();
         entry.count += 1;
         entry.total_secs += elapsed_secs;
+    }
+
+    /// Record a failed `/admin/*` authorization attempt (D-015).
+    pub fn record_auth_failure(&self) {
+        *self.auth_failures.lock().unwrap() += 1;
     }
 
     /// Renders the metrics in the Prometheus text exposition format.
@@ -55,6 +62,12 @@ impl RequestMetrics {
                 key.0, key.1, entry.total_secs
             ));
         }
+        lines.push(String::from(
+            "# HELP auth_failures_total Total number of failed /admin/* authorization attempts.",
+        ));
+        lines.push(String::from("# TYPE auth_failures_total counter"));
+        let auth_failures = *self.auth_failures.lock().unwrap();
+        lines.push(format!("auth_failures_total {}", auth_failures));
         lines.push(String::new());
         lines.join("\n")
     }
@@ -101,5 +114,15 @@ mod tests {
         let rendered = RequestMetrics::default().render();
         assert!(rendered.starts_with("# HELP http_requests_total"));
         assert!(!rendered.contains("http_requests_total{"));
+        assert!(rendered.contains("auth_failures_total 0"));
+    }
+
+    #[test]
+    fn auth_failures_counter_is_rendered() {
+        let metrics = RequestMetrics::default();
+        metrics.record_auth_failure();
+        metrics.record_auth_failure();
+        let rendered = metrics.render();
+        assert!(rendered.contains("auth_failures_total 2"));
     }
 }
