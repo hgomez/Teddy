@@ -6,7 +6,7 @@ use base64::{Engine as _, engine::general_purpose};
 use log::info;
 
 use crate::AppState;
-use crate::conf::Configuration;
+use crate::conf::Credentials;
 
 #[derive(Clone)]
 pub struct Authorization {
@@ -14,10 +14,10 @@ pub struct Authorization {
 }
 
 impl Authorization {
-    pub fn new(configuration: &Configuration) -> Authorization {
+    pub fn new(credentials: &Credentials) -> Authorization {
         Authorization {
             token: general_purpose::STANDARD
-                .encode(format!("{}:{}", configuration.user, configuration.password)),
+                .encode(format!("{}:{}", credentials.user, credentials.password)),
         }
     }
 }

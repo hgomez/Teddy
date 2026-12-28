@@ -45,8 +45,9 @@ curl -H "Authorization: $(printf '<user>:<password>' | base64)" \
 ## Configuration
 
 Configuration is **mandatory**: Teddy refuses to start if `config.json` is
-missing, unparsable, or carries weak credentials (fail-closed, see
-`docs/DECISIONS.md` D-013). There are no built-in credentials.
+missing, unparsable, world-accessible, or carries weak credentials
+(fail-closed, see `docs/DECISIONS.md` D-013/D-014). There are no built-in
+credentials.
 
 ```json
 {
@@ -64,9 +65,20 @@ missing, unparsable, or carries weak credentials (fail-closed, see
 | `user`     | —         | Username for `/admin/*` endpoints (required)       |
 | `password` | —         | Password for `/admin/*` endpoints (required)       |
 
-Password rules enforced at startup: at least 12 characters, not equal to the
-user, and not one of the known public values (`rocks`, `teddy`, `password`,
-`admin`, `secret`, `changeme`, …). Generate one with e.g.:
+Credentials may also come from the environment, which takes precedence over
+the file (D-014) — useful with a systemd `EnvironmentFile=` (mode 0600) or a
+secret manager, so the conffile never holds the password:
+
+```sh
+export TEDDY_USER=teddy
+export TEDDY_PASSWORD='<strong-secret-password>'
+```
+
+Password rules enforced at startup (file or environment): at least 12
+characters, not equal to the user, and not one of the known public values
+(`rocks`, `teddy`, `password`, `admin`, `secret`, `changeme`, …). The
+`config.json` file must not be accessible to other users (e.g. `chmod 640
+root:teddy`, as the packages do). Generate a password with e.g.:
 
 ```sh
 openssl rand -base64 24
@@ -115,8 +127,8 @@ src/
 
 Native packages are produced by CI on every `v*` tag (see `RELEASING.md`):
 
-- **Debian** (`packaging/deb/`) — installs `/usr/bin/teddy`, `/etc/teddy/config.json` (conffile), the systemd unit and the docs; the unit is installed but **not enabled**: set strong credentials first
-- **RPM** (`packaging/rpm/`) — same layout for Fedora/RHEL/openSUSE
+- **Debian** (`packaging/deb/`) — installs `/usr/bin/teddy`, `/etc/teddy/config.json` (conffile), the systemd unit and the docs; the unit is installed but **not enabled**: the postinst generates a strong random password in the config (only while the shipped `CHANGE_ME` placeholder is present) and tightens it to `root:teddy 0640` — read it as root to configure your clients
+- **RPM** (`packaging/rpm/`) — same layout for Fedora/RHEL/openSUSE, including the install-time password generation
 - **Binaries** — `teddy-linux-amd64` and `teddy-linux-arm64` release builds
 
 Both package builds run `cargo build --release --locked` (crates fetched from crates.io, see each packaging README).

@@ -20,6 +20,13 @@ const FORBIDDEN_PASSWORDS: &[&str] = &[
     "change_me",
 ];
 
+/// Environment variables that override the credentials found in `config.json`
+/// (D-014). They let a deployment keep secrets out of the conffile, e.g. via a
+/// systemd `EnvironmentFile=` (mode 0600) or a secret manager. The config file
+/// stays mandatory (D-013); these variables only supply the credentials.
+const ENV_USER: &str = "TEDDY_USER";
+const ENV_PASSWORD: &str = "TEDDY_PASSWORD";
+
 #[derive(Debug, Error)]
 pub enum ConfigurationError {
     #[error("configuration file not found")]
@@ -31,6 +38,11 @@ pub enum ConfigurationError {
         source: serde_json::Error, // On utilise directement l'erreur de serde_json
     },
 
+    #[error(
+        "configuration file {path} is world-accessible; it holds credentials, tighten its permissions (e.g. chmod 640 root:teddy)"
+    )]
+    WorldAccessible { path: String },
+
     #[error("invalid credentials: {reason}")]
     InvalidCredentials { reason: String },
 }
@@ -41,6 +53,16 @@ pub struct Configuration {
     pub host: String,
     #[serde(default = "Configuration::default_port")]
     pub port: u16,
+    /// Optional in the file: may be supplied by `TEDDY_USER` instead (D-014).
+    pub user: Option<String>,
+    /// Optional in the file: may be supplied by `TEDDY_PASSWORD` instead (D-014).
+    pub password: Option<String>,
+}
+
+/// The effective credentials after applying environment overrides and
+/// validation. Both fields are guaranteed non-empty and strong.
+#[derive(Clone)]
+pub struct Credentials {
     pub user: String,
     pub password: String,
 }
@@ -54,52 +76,90 @@ impl Configuration {
         3000
     }
 
-    /// Reject weak or publicly known credentials. Fail-closed by design
-    /// (D-013): there are no built-in credentials anymore.
-    pub fn validate(&self) -> Result<(), ConfigurationError> {
-        if self.user.is_empty() {
+    /// Resolve the effective credentials: `TEDDY_USER`/`TEDDY_PASSWORD` take
+    /// precedence over the file, then the merged result is validated
+    /// (D-013 fail-closed + D-014 overrides).
+    pub fn credentials(&self) -> Result<Credentials, ConfigurationError> {
+        self.credentials_with(
+            std::env::var(ENV_USER).ok(),
+            std::env::var(ENV_PASSWORD).ok(),
+        )
+    }
+
+    /// Same as [`credentials`], but with explicit environment values so it can
+    /// be unit-tested without touching the process environment.
+    pub fn credentials_with(
+        &self,
+        env_user: Option<String>,
+        env_password: Option<String>,
+    ) -> Result<Credentials, ConfigurationError> {
+        let user = env_user.or_else(|| self.user.clone()).unwrap_or_default();
+        let password = env_password
+            .or_else(|| self.password.clone())
+            .unwrap_or_default();
+
+        if user.is_empty() {
             return Err(ConfigurationError::InvalidCredentials {
-                reason: "user must not be empty".to_owned(),
+                reason: format!("user is missing (set it in config.json or via {ENV_USER})"),
             });
         }
-        if self.password.len() < MIN_PASSWORD_LENGTH {
+        if password.len() < MIN_PASSWORD_LENGTH {
             return Err(ConfigurationError::InvalidCredentials {
                 reason: format!(
-                    "password must be at least {} characters",
+                    "password must be at least {} characters (set it in config.json or via {ENV_PASSWORD})",
                     MIN_PASSWORD_LENGTH
                 ),
             });
         }
-        if FORBIDDEN_PASSWORDS.contains(&self.password.to_lowercase().as_str()) {
+        if FORBIDDEN_PASSWORDS.contains(&password.to_lowercase().as_str()) {
             return Err(ConfigurationError::InvalidCredentials {
                 reason: "password is a known public default and must be changed".to_owned(),
             });
         }
-        if self.password == self.user {
+        if password == user {
             return Err(ConfigurationError::InvalidCredentials {
                 reason: "password must not equal the user".to_owned(),
             });
         }
-        Ok(())
+        Ok(Credentials { user, password })
     }
 }
 
 const CONFIG_PATH: &str = "config.json";
 
-/// Load and validate the configuration from the working directory.
-///
-/// Fail-closed (D-013): a missing or broken `config.json` is fatal — the
-/// daemon refuses to start instead of falling back to built-in credentials.
+/// Load and parse `config.json` from the working directory, rejecting
+/// world-accessible files. Fail-closed (D-013): a missing or broken file is
+/// fatal. Credentials are resolved and validated separately by
+/// [`Configuration::credentials`].
 pub fn load_config() -> Result<Configuration, ConfigurationError> {
     load_config_from(CONFIG_PATH)
 }
 
 /// Same as [`load_config`], but reads an explicit path (used by the tests).
 pub fn load_config_from(path: &str) -> Result<Configuration, ConfigurationError> {
+    check_not_world_accessible(path)?;
     let file = File::open(path).map_err(|_| ConfigurationError::FileNotFound)?;
-    let configuration = parse_configuration(file)?;
-    configuration.validate()?;
-    Ok(configuration)
+    parse_configuration(file)
+}
+
+/// Reject a config file that anyone other than its owner can read/write/execute:
+/// it holds credentials (D-014). Group read is allowed — the daemon's group
+/// needs it (packaged mode is `0640 root:teddy`). No-op on non-unix platforms.
+#[cfg(unix)]
+fn check_not_world_accessible(path: &str) -> Result<(), ConfigurationError> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = std::fs::metadata(path).map_err(|_| ConfigurationError::FileNotFound)?;
+    if metadata.permissions().mode() & 0o007 != 0 {
+        return Err(ConfigurationError::WorldAccessible {
+            path: path.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_not_world_accessible(_path: &str) -> Result<(), ConfigurationError> {
+    Ok(())
 }
 
 fn parse_configuration(file: File) -> Result<Configuration, ConfigurationError> {
@@ -130,6 +190,15 @@ mod tests {
         file.path().to_str().unwrap()
     }
 
+    fn config(user: Option<&str>, password: Option<&str>) -> Configuration {
+        Configuration {
+            host: String::from("0.0.0.0"),
+            port: 3000,
+            user: user.map(String::from),
+            password: password.map(String::from),
+        }
+    }
+
     #[test]
     fn missing_file_is_fatal() {
         assert!(matches!(
@@ -148,71 +217,123 @@ mod tests {
     }
 
     #[test]
-    fn missing_credentials_is_fatal() {
+    fn valid_config_parses_without_credentials() {
+        // Credentials may live entirely in the environment (D-014).
         let file = write_config(r#"{"host": "0.0.0.0", "port": 3000}"#);
-        // `user` and `password` have no serde default: serde rejects the file.
+        let configuration = load_config_from(path_of(&file)).unwrap();
+        assert!(configuration.user.is_none());
+        assert!(configuration.password.is_none());
+    }
+
+    #[test]
+    fn credentials_from_file_are_accepted() {
+        let configuration = config(Some("teddy"), Some("correct-horse-battery"));
+        let credentials = configuration.credentials_with(None, None).unwrap();
+        assert_eq!(credentials.user, "teddy");
+        assert_eq!(credentials.password, "correct-horse-battery");
+    }
+
+    #[test]
+    fn missing_credentials_are_rejected() {
+        let configuration = config(None, None);
         assert!(matches!(
-            load_config_from(path_of(&file)),
-            Err(ConfigurationError::ParsingError { .. })
+            configuration.credentials_with(None, None),
+            Err(ConfigurationError::InvalidCredentials { .. })
         ));
     }
 
     #[test]
-    fn valid_config_is_accepted() {
-        let file = write_config(
-            r#"{"host": "0.0.0.0", "port": 3000, "user": "teddy", "password": "correct-horse-battery"}"#,
-        );
-        let configuration = load_config_from(path_of(&file)).unwrap();
-        assert_eq!(configuration.user, "teddy");
-        assert_eq!(configuration.password, "correct-horse-battery");
-    }
-
-    #[test]
     fn public_default_password_is_rejected() {
-        let file = write_config(r#"{"user": "teddy", "password": "rocks"}"#);
+        let configuration = config(Some("teddy"), Some("rocks"));
         assert!(matches!(
-            load_config_from(path_of(&file)),
+            configuration.credentials_with(None, None),
             Err(ConfigurationError::InvalidCredentials { .. })
         ));
     }
 
     #[test]
     fn placeholder_password_is_rejected() {
-        let file = write_config(r#"{"user": "teddy", "password": "CHANGE_ME"}"#);
+        let configuration = config(Some("teddy"), Some("CHANGE_ME"));
         assert!(matches!(
-            load_config_from(path_of(&file)),
+            configuration.credentials_with(None, None),
             Err(ConfigurationError::InvalidCredentials { .. })
         ));
     }
 
     #[test]
     fn short_password_is_rejected() {
-        let file = write_config(r#"{"user": "teddy", "password": "short1"}"#);
+        let configuration = config(Some("teddy"), Some("short1"));
         assert!(matches!(
-            load_config_from(path_of(&file)),
+            configuration.credentials_with(None, None),
             Err(ConfigurationError::InvalidCredentials { .. })
         ));
     }
 
     #[test]
     fn password_equal_to_user_is_rejected() {
-        let matching = write_config(r#"{"user": "bear1234567", "password": "bear1234567"}"#);
+        let matching = config(Some("bear1234567"), Some("bear1234567"));
         assert!(matches!(
-            load_config_from(path_of(&matching)),
+            matching.credentials_with(None, None),
             Err(ConfigurationError::InvalidCredentials { .. })
         ));
         // a 12-char password that is not forbidden and differs from the user is accepted
-        let ok_file = write_config(r#"{"user": "teddy", "password": "teddyteddy12"}"#);
-        assert!(load_config_from(path_of(&ok_file)).is_ok());
+        let ok = config(Some("teddy"), Some("teddyteddy12"));
+        assert!(ok.credentials_with(None, None).is_ok());
     }
 
     #[test]
-    fn empty_user_is_rejected() {
-        let file = write_config(r#"{"user": "", "password": "correct-horse-battery"}"#);
+    fn env_override_replaces_file_credentials() {
+        let configuration = config(Some("fileuser"), Some("filepass12345"));
+        let credentials = configuration
+            .credentials_with(
+                Some(String::from("envuser")),
+                Some(String::from("envpass12345678")),
+            )
+            .unwrap();
+        assert_eq!(credentials.user, "envuser");
+        assert_eq!(credentials.password, "envpass12345678");
+    }
+
+    #[test]
+    fn env_override_is_partial() {
+        // only the password comes from the environment, the user stays in the file
+        let configuration = config(Some("fileuser"), Some("weakpass"));
+        let credentials = configuration
+            .credentials_with(None, Some(String::from("envpass12345678")))
+            .unwrap();
+        assert_eq!(credentials.user, "fileuser");
+        assert_eq!(credentials.password, "envpass12345678");
+    }
+
+    #[test]
+    fn weak_env_override_is_still_rejected() {
+        // validation applies to the merged result, not just the file
+        let configuration = config(Some("teddy"), Some("goodpass12345"));
         assert!(matches!(
-            load_config_from(path_of(&file)),
+            configuration.credentials_with(None, Some(String::from("rocks"))),
             Err(ConfigurationError::InvalidCredentials { .. })
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn world_accessible_config_is_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+        let file = write_config(r#"{"user": "teddy", "password": "correct-horse-battery"}"#);
+        std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            load_config_from(path_of(&file)),
+            Err(ConfigurationError::WorldAccessible { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn owner_only_config_is_accepted() {
+        use std::os::unix::fs::PermissionsExt;
+        let file = write_config(r#"{"user": "teddy", "password": "correct-horse-battery"}"#);
+        std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(load_config_from(path_of(&file)).is_ok());
     }
 
     #[test]
@@ -220,8 +341,8 @@ mod tests {
         let configuration = Configuration {
             host: String::from("127.0.0.1"),
             port: 8080,
-            user: String::from("teddy"),
-            password: String::from("correct-horse-battery"),
+            user: None,
+            password: None,
         };
         assert_eq!(get_address(&configuration), "127.0.0.1:8080");
     }

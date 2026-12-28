@@ -83,9 +83,18 @@ async fn main() -> std::io::Result<()> {
     simple_logger::init_with_level(log::Level::Info).unwrap();
 
     info!("Starting Teddy");
-    // Fail-closed (D-013): a missing or invalid config.json is fatal.
+    // Fail-closed (D-013/D-014): a missing, broken or insecure config.json is
+    // fatal, and the credentials (file or TEDDY_USER/TEDDY_PASSWORD) must be
+    // present and strong.
     let configuration = match conf::load_config() {
         Ok(configuration) => configuration,
+        Err(error) => {
+            log::error!("Fatal: {}", error);
+            std::process::exit(1);
+        }
+    };
+    let credentials = match configuration.credentials() {
+        Ok(credentials) => credentials,
         Err(error) => {
             log::error!("Fatal: {}", error);
             std::process::exit(1);
@@ -95,7 +104,7 @@ async fn main() -> std::io::Result<()> {
     info!("Listening on {}", address);
 
     let state = AppState {
-        authorization: guards::Authorization::new(&configuration),
+        authorization: guards::Authorization::new(&credentials),
         metrics: Arc::new(metrics::RequestMetrics::default()),
     };
 

@@ -34,11 +34,12 @@ The `.rpm` lands in `~/rpmbuild/RPMS/<arch>/` and contains:
 - `%systemd_post`/`%systemd_preun`/`%systemd_postun` handle daemon-reload and
   clean shutdown on removal
 
-The unit is not enabled automatically: the shipped `config.json` carries the
-`CHANGE_ME` placeholder password (Teddy refuses to start with it — there are
-no built-in credentials, see `docs/DECISIONS.md` D-013) and Teddy is a
-remote-execution agent. Set strong credentials in `/etc/teddy/config.json`
-(e.g. `openssl rand -base64 24`), then `systemctl enable --now teddy`.
+The unit is not enabled automatically. The `%post` scriptlet generates a strong
+random password in `/etc/teddy/config.json` on first install (only while the
+shipped `CHANGE_ME` placeholder is present — operator-set credentials are never
+overwritten); there are no built-in credentials (see
+`docs/DECISIONS.md` D-013/D-014). Read the generated password as root to
+configure your clients, then `systemctl enable --now teddy`.
 
 ## Version
 

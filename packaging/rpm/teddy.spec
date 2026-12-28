@@ -26,6 +26,7 @@ BuildRequires:  rust >= 1.85
 BuildRequires:  cargo
 BuildRequires:  systemd-rpm-macros
 Requires:       systemd
+Requires:       openssl
 
 %global debug_package %{nil}
 
@@ -71,6 +72,15 @@ getent passwd teddy >/dev/null || useradd -r -d /nonexistent -s /sbin/nologin \
 
 %post
 %systemd_post %{name}.service
+
+# Generate a strong password on first install, but only while the shipped
+# placeholder is still present: operator-set credentials are never
+# overwritten (conffile semantics, D-008/D-013). The password is not echoed
+# to the install log — read it from the config file as root. See D-014.
+if grep -q '"password"[[:space:]]*:[[:space:]]*"CHANGE_ME"' %{_sysconfdir}/teddy/config.json; then
+    PASSWORD=$(openssl rand -hex 24)
+    sed -i "s|\"password\"[[:space:]]*:[[:space:]]*\"CHANGE_ME\"|\"password\": \"${PASSWORD}\"|" %{_sysconfdir}/teddy/config.json
+fi
 
 %preun
 %systemd_preun %{name}.service

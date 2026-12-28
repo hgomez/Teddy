@@ -4,6 +4,22 @@ Architectural and security decisions for Teddy, newest first. Each entry: date, 
 
 ---
 
+## D-014 — Credential hardening: environment overrides, install-time password generation, permission check
+
+**Date:** 2026-12-28
+
+**Context:** Follow-up to D-013 (fail-closed configuration). Two operational gaps remained: (1) credentials could only be set by editing `config.json`, awkward for systemd deployments and secret managers, and the file itself had no permission requirement; (2) the packaged config shipped a placeholder that, while rejected at startup, still had to be edited by hand before the unit could be enabled.
+
+**Decision:**
+- `user`/`password` become **optional keys** in `config.json`; `TEDDY_USER`/`TEDDY_PASSWORD` environment variables override the file values (applied after parsing, before validation). `config.json` remains mandatory (D-013) — the variables only supply credentials. This enables the systemd `EnvironmentFile=` (mode 0600) / secret-manager pattern without editing the conffile. Validation applies to the **merged** result, so a weak environment override is still rejected.
+- Startup permission check (unix): `config.json` must not be accessible to "other" (any `0o007` bit set) — fatal `WorldAccessible`. Group read is allowed (the daemon's group needs it; packaged mode is `0640 root:teddy`). No-op on non-unix.
+- Package postinst (deb) / `%post` (rpm) generate a strong random password (`openssl rand -hex 24`) **only when the shipped `CHANGE_ME` placeholder is still present**; operator-set credentials are never overwritten (conffile semantics, D-008/D-013). The password is not echoed to the install log. `openssl` added to package dependencies; the deb postinst also enforces `root:teddy 0640`.
+- Tests: credential resolution is split into `Configuration::credentials_with(env_user, env_password)` so it is unit-testable without touching the process environment (Rust 2024 makes `std::env::set_var` unsafe).
+
+**Consequences:** Fresh installs get a strong password automatically (admin reads it from `/etc/teddy/config.json` as root); credentials can be rotated via environment without editing the conffile; world-readable config files now fail loudly instead of leaking the token. The remaining D-001/D-013 open items (bearer tokens with rotation, rate limiting on auth failures, TLS guidance, path allowlist on `/admin/download`) are still deferred and would need their own entries.
+
+---
+
 ## D-013 — Fail-closed configuration: no built-in credentials, startup validation, constant-time token comparison
 
 **Date:** 2026-12-28
