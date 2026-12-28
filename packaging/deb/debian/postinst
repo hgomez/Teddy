@@ -6,4 +6,21 @@ if ! getent passwd teddy >/dev/null 2>&1; then
     adduser --system --group --home /nonexistent --no-create-home teddy
 fi
 
+CONF=/etc/teddy/config.json
+
+# The config holds credentials: never world-accessible (D-014). The daemon
+# reads it as the teddy user, so group-teddy read access is what it needs.
+chown root:teddy "$CONF"
+chmod 0640 "$CONF"
+
+# Generate a strong password on first install, but only while the shipped
+# placeholder is still present: operator-set credentials are never
+# overwritten (conffile semantics, D-008/D-013). The password is not echoed
+# to the install log — read it from $CONF as root to configure your clients.
+if grep -q '"password"[[:space:]]*:[[:space:]]*"CHANGE_ME"' "$CONF"; then
+    PASSWORD=$(openssl rand -hex 24)
+    sed -i "s|\"password\"[[:space:]]*:[[:space:]]*\"CHANGE_ME\"|\"password\": \"${PASSWORD}\"|" "$CONF"
+    echo "teddy: generated a strong random password in $CONF (root:teddy, mode 0640)."
+fi
+
 #DEBHELPER#

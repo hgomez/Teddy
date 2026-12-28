@@ -26,6 +26,7 @@ BuildRequires:  rust >= 1.85
 BuildRequires:  cargo
 BuildRequires:  systemd-rpm-macros
 Requires:       systemd
+Requires:       openssl
 
 %global debug_package %{nil}
 
@@ -37,8 +38,10 @@ download files from the machine. Prometheus metrics are exposed on a
 dedicated port (:9000/metrics).
 
 The /admin/* endpoints are protected by an Authorization header equal to
-Base64(user:password). Configuration lives in /etc/teddy/config.json
-(optional: sane defaults are built in). The systemd unit is installed but
+Base64(user:password). Configuration lives in /etc/teddy/config.json and is
+mandatory: there are no built-in credentials, the shipped file carries a
+CHANGE_ME placeholder that Teddy refuses to start with until it is replaced
+by strong credentials. The systemd unit is installed but
 not enabled: set strong credentials first, then run
 "systemctl enable --now teddy". Never expose Teddy on an untrusted network:
 it is a remote-execution agent by design.
@@ -69,6 +72,15 @@ getent passwd teddy >/dev/null || useradd -r -d /nonexistent -s /sbin/nologin \
 
 %post
 %systemd_post %{name}.service
+
+# Generate a strong password on first install, but only while the shipped
+# placeholder is still present: operator-set credentials are never
+# overwritten (conffile semantics, D-008/D-013). The password is not echoed
+# to the install log — read it from the config file as root. See D-014.
+if grep -q '"password"[[:space:]]*:[[:space:]]*"CHANGE_ME"' %{_sysconfdir}/teddy/config.json; then
+    PASSWORD=$(openssl rand -hex 24)
+    sed -i "s|\"password\"[[:space:]]*:[[:space:]]*\"CHANGE_ME\"|\"password\": \"${PASSWORD}\"|" %{_sysconfdir}/teddy/config.json
+fi
 
 %preun
 %systemd_preun %{name}.service

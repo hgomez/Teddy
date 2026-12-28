@@ -6,7 +6,7 @@ use base64::{Engine as _, engine::general_purpose};
 use log::info;
 
 use crate::AppState;
-use crate::conf::Configuration;
+use crate::conf::Credentials;
 
 #[derive(Clone)]
 pub struct Authorization {
@@ -14,12 +14,29 @@ pub struct Authorization {
 }
 
 impl Authorization {
-    pub fn new(configuration: &Configuration) -> Authorization {
+    pub fn new(credentials: &Credentials) -> Authorization {
         Authorization {
             token: general_purpose::STANDARD
-                .encode(format!("{}:{}", configuration.user, configuration.password)),
+                .encode(format!("{}:{}", credentials.user, credentials.password)),
         }
     }
+}
+
+/// Constant-time byte comparison: accumulates the XOR of all bytes instead
+/// of returning early on the first mismatch, so the comparison does not leak
+/// the position of the first differing byte (D-013). A length mismatch still
+/// short-circuits, but the token length is public information (it is derived
+/// from `user:password`). Hand-rolled to avoid a new dependency (spirit of
+/// the hand-rolled metrics, D-012).
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        difference |= x ^ y;
+    }
+    difference == 0
 }
 
 /// Middleware guarding `/admin/*`: the `Authorization` header must equal
@@ -30,7 +47,9 @@ pub async fn authorization_middleware(
     next: Next,
 ) -> Response {
     match req.headers().get(header::AUTHORIZATION) {
-        Some(token) if token == state.authorization.token.as_bytes() => next.run(req).await,
+        Some(token) if constant_time_eq(token.as_bytes(), state.authorization.token.as_bytes()) => {
+            next.run(req).await
+        }
         _ => {
             info!("Invalid or missing authorization token");
             StatusCode::UNAUTHORIZED.into_response()
@@ -40,6 +59,7 @@ pub async fn authorization_middleware(
 
 #[cfg(test)]
 mod tests {
+    use super::constant_time_eq;
     use axum::Router;
     use axum::http::{Request as HttpRequest, StatusCode};
     use axum::routing::get;
@@ -103,5 +123,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn constant_time_eq_equal_bytes() {
+        assert!(constant_time_eq(b"foo", b"foo"));
+        assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn constant_time_eq_different_bytes() {
+        assert!(!constant_time_eq(b"foo", b"bar"));
+        assert!(!constant_time_eq(b"foobar", b"foobaz"));
+    }
+
+    #[test]
+    fn constant_time_eq_different_lengths() {
+        assert!(!constant_time_eq(b"foo", b"fo"));
+        assert!(!constant_time_eq(b"", b"x"));
     }
 }

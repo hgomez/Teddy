@@ -19,7 +19,7 @@ It is deployable on Linux, macOS and Windows.
 - **File download** — stream any file from the machine
 - **File upload** — push files via multipart form (up to 100 MB)
 - **Prometheus metrics** — exposed on a dedicated port (`:9000/metrics`)
-- **Self-contained** — a single binary, low memory footprint, configuration optional
+- **Self-contained** — a single binary, low memory footprint
 
 ## API
 
@@ -33,10 +33,10 @@ It is deployable on Linux, macOS and Windows.
 
 ### Authentication
 
-All `/admin/*` endpoints are guarded: requests must carry an `Authorization` header equal to `Base64(user:password)`.
+All `/admin/*` endpoints are guarded: requests must carry an `Authorization` header equal to `Base64(user:password)`, with credentials set in `config.json` (there are **no default credentials**; see below).
 
 ```sh
-curl -H "Authorization: $(printf 'teddy:rocks' | base64)" \
+curl -H "Authorization: $(printf '<user>:<password>' | base64)" \
      -X POST http://localhost:3000/admin/exec \
      -H "Content-Type: application/json" \
      -d '{"command": "uname", "parameters": "-a"}'
@@ -44,23 +44,45 @@ curl -H "Authorization: $(printf 'teddy:rocks' | base64)" \
 
 ## Configuration
 
-Configuration is optional. If no `config.json` is found next to the binary (or if it fails to parse), defaults are used.
+Configuration is **mandatory**: Teddy refuses to start if `config.json` is
+missing, unparsable, world-accessible, or carries weak credentials
+(fail-closed, see `docs/DECISIONS.md` D-013/D-014). There are no built-in
+credentials.
 
 ```json
 {
   "host": "0.0.0.0",
   "port": 3000,
   "user": "teddy",
-  "password": "rocks"
+  "password": "<strong-secret-password>"
 }
 ```
 
-| Key        | Default    | Description                          |
-|------------|------------|--------------------------------------|
-| `host`     | `0.0.0.0`  | Address the API binds to             |
-| `port`     | `3000`     | Port of the REST API                 |
-| `user`     | `teddy`    | Username for `/admin/*` endpoints    |
-| `password` | `rocks`    | Password for `/admin/*` endpoints    |
+| Key        | Default   | Description                                        |
+|------------|-----------|----------------------------------------------------|
+| `host`     | `0.0.0.0` | Address the API binds to                           |
+| `port`     | `3000`    | Port of the REST API                               |
+| `user`     | —         | Username for `/admin/*` endpoints (required)       |
+| `password` | —         | Password for `/admin/*` endpoints (required)       |
+
+Credentials may also come from the environment, which takes precedence over
+the file (D-014) — useful with a systemd `EnvironmentFile=` (mode 0600) or a
+secret manager, so the conffile never holds the password:
+
+```sh
+export TEDDY_USER=teddy
+export TEDDY_PASSWORD='<strong-secret-password>'
+```
+
+Password rules enforced at startup (file or environment): at least 12
+characters, not equal to the user, and not one of the known public values
+(`rocks`, `teddy`, `password`, `admin`, `secret`, `changeme`, …). The
+`config.json` file must not be accessible to other users (e.g. `chmod 640
+root:teddy`, as the packages do). Generate a password with e.g.:
+
+```sh
+openssl rand -base64 24
+```
 
 Prometheus metrics are always exposed on **`:9000/metrics`**, regardless of the API port.
 
@@ -91,7 +113,7 @@ cargo test
 ```
 src/
 ├── main.rs        # bootstrap and route table (/admin/* guarded)
-├── conf.rs        # configuration loading (config.json, defaults in code)
+├── conf.rs        # configuration loading (config.json, mandatory, validated)
 ├── guards.rs      # auth guard: Authorization = Base64(user:password)
 └── handlers/      # one module per endpoint
     ├── welcome.rs
@@ -105,8 +127,8 @@ src/
 
 Native packages are produced by CI on every `v*` tag (see `RELEASING.md`):
 
-- **Debian** (`packaging/deb/`) — installs `/usr/bin/teddy`, `/etc/teddy/config.json` (conffile), the systemd unit and the docs; the unit is installed but **not enabled**: set strong credentials first
-- **RPM** (`packaging/rpm/`) — same layout for Fedora/RHEL/openSUSE
+- **Debian** (`packaging/deb/`) — installs `/usr/bin/teddy`, `/etc/teddy/config.json` (conffile), the systemd unit and the docs; the unit is installed but **not enabled**: the postinst generates a strong random password in the config (only while the shipped `CHANGE_ME` placeholder is present) and tightens it to `root:teddy 0640` — read it as root to configure your clients
+- **RPM** (`packaging/rpm/`) — same layout for Fedora/RHEL/openSUSE, including the install-time password generation
 - **Binaries** — `teddy-linux-amd64` and `teddy-linux-arm64` release builds
 
 Both package builds run `cargo build --release --locked` (crates fetched from crates.io, see each packaging README).
@@ -124,7 +146,7 @@ cargo audit
 
 ## Security notice
 
-Teddy is a **remote-execution agent by design**: `/admin/exec` and `/admin/download` allow arbitrary commands and file reads. Never expose it on an untrusted network, always protect it with strong credentials, and never log or leak the `Authorization` token.
+Teddy is a **remote-execution agent by design**: `/admin/exec` and `/admin/download` allow arbitrary commands and file reads. Never expose it on an untrusted network, always protect it with strong credentials, and never log or leak the `Authorization` token. Teddy fails closed: it refuses to start without a valid `config.json` (no default credentials, see D-013), and the token comparison is constant-time.
 
 ## License
 
